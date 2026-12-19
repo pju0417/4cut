@@ -144,6 +144,33 @@
   }
   .camera-box video { width: 100%; height: 100%; object-fit: cover; display: block; }
   .camera-box video.mirror { transform: scaleX(-1); }
+  /* 전체 화면 (TV/프로젝터) */
+  .camera-box:fullscreen { border-radius: 0; aspect-ratio: auto !important; background: #000000; }
+  .camera-box:-webkit-full-screen { border-radius: 0; aspect-ratio: auto !important; background: #000000; }
+  .camera-box:fullscreen video { object-fit: contain; }
+  .camera-box:-webkit-full-screen video { object-fit: contain; }
+  .camera-box:fullscreen .countdown { font-size: 320px; }
+  .camera-box:-webkit-full-screen .countdown { font-size: 320px; }
+  .camera-box:fullscreen .shot-badge { font-size: 28px; padding: 8px 20px; top: 24px; left: 24px; }
+  .camera-box:-webkit-full-screen .shot-badge { font-size: 28px; padding: 8px 20px; top: 24px; left: 24px; }
+  .fs-hint {
+    display: none;
+    position: absolute; left: 0; right: 0; bottom: 20px;
+    text-align: center; color: #FFFFFF; font-size: 20px;
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.8);
+    pointer-events: none;
+  }
+  .camera-box:fullscreen .fs-hint { display: block; }
+  .camera-box:-webkit-full-screen .fs-hint { display: block; }
+  .crop-guide {
+    position: absolute;
+    border: 3px dashed #FF5A7A;
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+    pointer-events: none;
+    display: none;
+  }
+  .camera-box:fullscreen .crop-guide { display: block; }
+  .camera-box:-webkit-full-screen .crop-guide { display: block; }
   .countdown {
     position: absolute; inset: 0;
     display: flex; align-items: center; justify-content: center;
@@ -172,6 +199,7 @@
     display: flex; align-items: center; justify-content: center;
     color: #BBBBBB; font-size: 14px; text-align: center; padding: 20px;
   }
+  select.full { width: 100%; }
   select {
     font: inherit; font-size: 14px;
     padding: 9px 10px;
@@ -209,13 +237,21 @@
     <!-- 카메라 -->
     <div class="card">
       <h2>카메라 <small id="camStatus">꺼짐</small></h2>
-      <div class="camera-box">
+      <div class="camera-box" id="camBox">
         <video id="video" autoplay playsinline muted></video>
+        <div class="crop-guide" id="cropGuide"></div>
         <div class="camera-off" id="cameraOff">카메라 켜기를 누르면<br />여기에 화면이 보여요</div>
         <div class="shot-badge" id="shotBadge"></div>
         <div class="countdown" id="countdown"></div>
         <div class="flash" id="flash"></div>
+        <div class="fs-hint">스페이스바 또는 프레젠터 버튼: 4컷 촬영 · Esc: 나가기</div>
       </div>
+      <div class="row">
+        <select id="camSelect" class="full" title="사용할 카메라">
+          <option value="">기본 카메라</option>
+        </select>
+      </div>
+      <label class="check"><input type="checkbox" id="mirror" checked /> 좌우 반전 (거울처럼 보기 · 저장도 반전)</label>
       <div class="row">
         <button id="btnCam" class="dark grow">카메라 켜기</button>
         <select id="timer" title="타이머">
@@ -229,6 +265,7 @@
         <button id="btnShoot1" class="grow" disabled>선택 칸만 촬영</button>
       </div>
       <div class="row">
+        <button id="btnFull" class="grow" disabled>TV에 크게 보기</button>
         <button id="btnCancel" class="grow" style="display:none">촬영 취소</button>
       </div>
     </div>
@@ -444,6 +481,7 @@
 
   function render() {
     drawStrip(preview, { guides: true });
+    if (typeof syncCamAspect === "function") syncCamAspect();
     var n = state.photos.filter(Boolean).length;
     $("slotInfo").innerHTML = "선택한 칸: <b>" + (state.selected + 1) + "번</b> · 채운 칸 " + n + " / 4";
   }
@@ -594,6 +632,15 @@
   // ===== 카메라 =====
   var stream = null;
   var video = $("video");
+  var camBox = $("camBox");
+
+  // 교실에서 매번 다시 고르지 않도록 카메라 선택·반전 설정을 기억
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  var camId = lsGet("4cut.camId") || "";
+  var mirror = lsGet("4cut.mirror") !== "0";
+  $("mirror").checked = mirror;
+  video.classList.toggle("mirror", mirror);
   var shooting = false;
   var cancelToken = 0;
 
@@ -605,28 +652,139 @@
     $("btnShoot4").disabled = !on || shooting;
     $("btnShoot1").disabled = !on || shooting;
     $("btnCam").disabled = shooting;
+    $("btnFull").disabled = !on;
     $("btnCancel").style.display = shooting ? "" : "none";
   }
 
-  function startCamera() {
+  function videoConstraints(id) {
+    var v = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+    if (id) v.deviceId = { exact: id };
+    else v.facingMode = "user";
+    return { video: v, audio: false };
+  }
+
+  function startCamera(id) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       toast("이 브라우저에서는 카메라를 쓸 수 없어요");
       return;
     }
-    navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 1920 }, height: { ideal: 1440 } },
-      audio: false
+    if (id === undefined) id = camId;
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+    navigator.mediaDevices.getUserMedia(videoConstraints(id)).catch(function (err) {
+      // 저장해 둔 카메라가 안 꽂혀 있으면 기본 카메라로
+      if (id && (err.name === "OverconstrainedError" || err.name === "NotFoundError")) {
+        toast("선택한 카메라를 찾을 수 없어 기본 카메라로 켰어요");
+        return navigator.mediaDevices.getUserMedia(videoConstraints(""));
+      }
+      throw err;
     }).then(function (s) {
       stream = s;
+      var track = s.getVideoTracks()[0];
+      var st = track.getSettings ? track.getSettings() : {};
+      if (st.deviceId) { camId = st.deviceId; lsSet("4cut.camId", camId); }
+      // 카메라 케이블이 빠지거나 카메라가 꺼지면
+      track.addEventListener("ended", function () {
+        if (stream !== s) return;
+        cancelToken++;
+        stopCamera();
+        toast("카메라 연결이 끊겼어요. 다시 연결 후 카메라 켜기를 눌러주세요");
+      });
       video.srcObject = s;
-      video.classList.add("mirror");
       return video.play();
-    }).then(setCamUI).catch(function (err) {
+    }).then(function () {
+      setCamUI();
+      refreshDevices();
+    }).catch(function (err) {
       stream = null;
       setCamUI();
-      toast(err && err.name === "NotAllowedError" ? "카메라 권한이 거부됐어요" : "카메라를 켤 수 없어요");
+      var msg = "카메라를 켤 수 없어요";
+      if (err && err.name === "NotAllowedError") msg = "카메라 권한이 거부됐어요";
+      else if (err && err.name === "NotReadableError") msg = "다른 프로그램(줌, 카메라 앱 등)이 카메라를 쓰고 있어요";
+      toast(msg);
     });
   }
+
+  function refreshDevices() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    navigator.mediaDevices.enumerateDevices().then(function (list) {
+      var cams = list.filter(function (d) { return d.kind === "videoinput"; });
+      var sel = $("camSelect");
+      sel.innerHTML = "";
+      if (!cams.length) {
+        sel.innerHTML = '<option value="">연결된 카메라가 없어요</option>';
+        return;
+      }
+      cams.forEach(function (d, i) {
+        var o = document.createElement("option");
+        o.value = d.deviceId;
+        o.textContent = d.label || ("카메라 " + (i + 1) + " (카메라를 켜면 이름이 보여요)");
+        sel.appendChild(o);
+      });
+      if (cams.some(function (d) { return d.deviceId === camId; })) sel.value = camId;
+    });
+  }
+
+  $("camSelect").addEventListener("change", function (e) {
+    camId = e.target.value;
+    lsSet("4cut.camId", camId);
+    if (stream && !shooting) startCamera(camId);
+  });
+
+  $("mirror").addEventListener("change", function (e) {
+    mirror = e.target.checked;
+    lsSet("4cut.mirror", mirror ? "1" : "0");
+    video.classList.toggle("mirror", mirror);
+  });
+
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener("devicechange", refreshDevices);
+  }
+  refreshDevices();
+
+  // 카메라 화면 비율을 사진 칸 비율에 맞춰서, 보이는 그대로 찍히게
+  function syncCamAspect() {
+    var s = getLayout(state.layout).slots[0];
+    camBox.style.aspectRatio = s.w + " / " + s.h;
+    updateCropGuide();
+  }
+
+  // 전체 화면에서는 사진 칸에 들어갈 영역을 점선으로 표시
+  function updateCropGuide() {
+    var g = $("cropGuide");
+    var vw = video.videoWidth, vh = video.videoHeight;
+    var bw = camBox.clientWidth, bh = camBox.clientHeight;
+    if (!vw || !vh || !bw || !bh) return;
+    var k = Math.min(bw / vw, bh / vh);          // contain
+    var dw = vw * k, dh = vh * k;
+    var s = getLayout(state.layout).slots[0];
+    var ra = s.w / s.h;
+    var gw = Math.min(dw, dh * ra), gh = gw / ra;
+    g.style.width = gw + "px";
+    g.style.height = gh + "px";
+    g.style.left = (bw - gw) / 2 + "px";
+    g.style.top = (bh - gh) / 2 + "px";
+  }
+  video.addEventListener("loadedmetadata", updateCropGuide);
+  window.addEventListener("resize", updateCropGuide);
+
+  function isFull() {
+    return (document.fullscreenElement || document.webkitFullscreenElement) === camBox;
+  }
+  $("btnFull").addEventListener("click", function () {
+    if (camBox.requestFullscreen) camBox.requestFullscreen();
+    else if (camBox.webkitRequestFullscreen) camBox.webkitRequestFullscreen();
+  });
+  document.addEventListener("fullscreenchange", function () { setTimeout(updateCropGuide, 50); });
+  document.addEventListener("webkitfullscreenchange", function () { setTimeout(updateCropGuide, 50); });
+
+  // 전체 화면에서 스페이스바 / 엔터 / 프레젠터(→, PageDown)로 4컷 촬영
+  document.addEventListener("keydown", function (e) {
+    if (!isFull()) return;
+    var keys = [" ", "Spacebar", "Enter", "PageDown", "ArrowRight", "ArrowDown"];
+    if (keys.indexOf(e.key) < 0) return;
+    e.preventDefault();
+    if (!shooting) shoot([0, 1, 2, 3]);
+  });
 
   function stopCamera() {
     if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
@@ -644,9 +802,11 @@
     var c = document.createElement("canvas");
     c.width = w; c.height = h;
     var ctx = c.getContext("2d");
-    // 화면에 보이는 대로(거울 모드) 저장
-    ctx.translate(w, 0);
-    ctx.scale(-1, 1);
+    if (mirror) {
+      // 화면에 보이는 대로(거울 모드) 저장
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.drawImage(video, 0, 0, w, h);
     return c;
   }
